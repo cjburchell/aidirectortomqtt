@@ -78,6 +78,22 @@ Home Assistant discovery topics are published under:
 homeassistant/{platform}/{device}/{entity}/config
 ```
 
+## Hydra discovery upgrade
+
+1. Save the currently deployed bridge image tag or binary for rollback. Build the updated image with `docker build -t aidirectortomqtt:hydra-discovery .` or build a standalone binary with `go build -o <output-path> .`, replacing `<output-path>` with the path for the new binary.
+2. Replace and restart only the bridge using its existing settings. For a Compose deployment that builds the bridge from this checkout, use `docker compose up -d --build --no-deps ai-mqtt` with the deployment's existing Compose configuration.
+3. Keep Home Assistant connected to MQTT. On startup and about once per minute after a successful Director read, the bridge republishes discovery on the existing topics with the same unique IDs. Home Assistant updates the existing entities in place. This upgrade requires no entity removal or retained-message cleanup.
+
+### Verify in Home Assistant
+
+- Confirm that the 21 existing light entities across the three fixtures are available under their existing entity IDs and devices, with no duplicates.
+- Inspect the light state attributes and confirm that `supported_color_modes` lists only `brightness`. Check that the controls show brightness and on/off, and observe state and brightness during a normal lighting schedule change.
+- Check new log entries after a discovery refresh for Hydra RGB color mode errors. If a channel still shows stale capabilities, listen for its existing discovery topic and allow a refresh. Confirm that the payload contains numeric `"brightness_scale": 100` and omits both RGB topic keys. The bridge still publishes fixed-color telemetry on `/color`.
+
+### Rollback
+
+Restore the previous bridge image or binary with the same runtime settings and restart the bridge. It will republish the previous discovery payloads on the same topics. The previous payloads can bring back the RGB color mode errors.
+
 ## Project Layout
 
 ```text
@@ -92,10 +108,11 @@ settings/            Runtime configuration mapping
 
 ```powershell
 go test ./...
+go vet ./...
 go build ./...
 ```
 
-There are currently no automated tests in the repository.
+The Hydra discovery tests capture the bridge's MQTT publishes in memory and cover all seven channels for both fixture models.
 
 ## AI Development Context
 

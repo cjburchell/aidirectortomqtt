@@ -131,9 +131,7 @@ type HaLightConfig struct {
 	BrightnessCommandTopic string `json:"brightness_command_topic,omitempty"`
 	PayloadOff             string `json:"payload_off,omitempty"`
 	PayloadOn              string `json:"payload_on,omitempty"`
-	RgbStateTopic          string `json:"rgb_state_topic,omitempty"`
-	RgbCommandTopic        string `json:"rgb_command_topic,omitempty"`
-	BrightnessScale        string `json:"brightness_scale,omitempty"`
+	BrightnessScale        int    `json:"brightness_scale,omitempty"`
 }
 
 func (profiMqtt *AiMqtt) UpdateHomeAssistant(aiDirector AquaIllumination.Director, mqttClient mqtt.Client, log logger.ILog, forceUpdate bool) {
@@ -241,8 +239,7 @@ func (profiMqtt *AiMqtt) UpdateHomeAssistant(aiDirector AquaIllumination.Directo
 						BrightnessStateTopic:   deviceTopic + "/" + color.Color + "/intensity",
 						BrightnessCommandTopic: deviceTopic + "/" + color.Color + "/setintensity",
 						OnCommandType:          "brightness",
-						RgbStateTopic:          deviceTopic + "/" + color.Color + "/color",
-						BrightnessScale:        "100",
+						BrightnessScale:        100,
 					}
 
 					msg, _ = json.Marshal(lightConfig)
