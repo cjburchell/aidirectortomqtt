@@ -32,6 +32,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}:$RELEASE_TAG"
           docker build --platform linux/amd64 \
@@ -39,3 +40,7 @@ jobs:
             --tag "$image" .
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker push "$image"
+          dockerhub_image="docker.io/cjburchell/aidirectortomqtt:$RELEASE_TAG"
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io --username cjburchell --password-stdin
+          docker tag "$image" "$dockerhub_image"
+          docker push "$dockerhub_image"
