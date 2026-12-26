@@ -11,8 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
-	"strings"
+
 	"syscall"
 	"time"
 )
@@ -30,8 +29,14 @@ func main() {
 	log.Printf("Starting Up!")
 	appConfig := appSettings.Get(set)
 
+	var client = http.Client{Timeout: 10 * time.Second}
+	var queue aimqtt.AiMqtt
+	connected := make(chan struct{}, 1)
+	refresh := make(chan struct{}, 1)
 	mqttOptions := mqtt.NewClientOptions().AddBroker(fmt.Sprintf("mqtt://%s:%d", appConfig.MqttHost, appConfig.MqttPort)).SetClientID("ai-mqtt")
 	mqttOptions.SetOrderMatters(false) // Allow out of order messages (use this option unless in order delivery is essential)
+	mqttOptions.SetCleanSession(true)
+	mqttOptions.SetResumeSubs(false)
 	mqttOptions.Username = appConfig.MqttUser
 	mqttOptions.Password = appConfig.MqttPassword
 	mqttOptions.ConnectTimeout = time.Second // Minimal delays on connect
@@ -42,10 +47,14 @@ func main() {
 	mqttOptions.AutoReconnect = true
 
 	mqttOptions.OnConnectionLost = func(cl mqtt.Client, err error) {
-		log.Warn("connection lost")
+		log.Warnf("connection lost: %v", err)
 	}
 	mqttOptions.OnConnect = func(mqtt.Client) {
 		log.Print("connection established")
+		select {
+		case connected <- struct{}{}:
+		default:
+		}
 	}
 	mqttOptions.OnReconnecting = func(mqtt.Client, *mqtt.ClientOptions) {
 		log.Print("attempting to reconnect")
@@ -58,49 +67,7 @@ func main() {
 	log.Print("Connection is up")
 	defer mqttClient.Disconnect(100)
 
-	var client http.Client
-	var queue aimqtt.AiMqtt
-
-	mqttClient.SubscribeMultiple(map[string]byte{
-		"aimqtt/+/tank/+/group/+/device/+/manualModeCommand": 1}, func(_ mqtt.Client, message mqtt.Message) {
-		tokens := strings.Split(message.Topic(), "/")
-		groupId, _ := strconv.Atoi(tokens[5])
-		AquaIllumination.SetManualMode(groupId, string(message.Payload()) == "ON", client, log, appConfig.DirectorHost)
-		var result, err = AquaIllumination.GetAll(client, appConfig.DirectorHost)
-		if err != nil {
-			log.Errorf(err, "Unable to update")
-		} else {
-			queue.UpdateHomeAssistant(*result, mqttClient, log, false)
-		}
-	})
-
-	mqttClient.SubscribeMultiple(map[string]byte{
-		"aimqtt/+/tank/+/group/+/device/+/+/toggle": 1}, func(_ mqtt.Client, message mqtt.Message) {
-		tokens := strings.Split(message.Topic(), "/")
-		groupId, _ := strconv.Atoi(tokens[5])
-		colorId := tokens[8]
-		AquaIllumination.ToggleLight(groupId, colorId, string(message.Payload()) == "ON", client, log, appConfig.DirectorHost)
-		var result, err = AquaIllumination.GetAll(client, appConfig.DirectorHost)
-		if err != nil {
-			log.Errorf(err, "Unable to update")
-		} else {
-			queue.UpdateHomeAssistant(*result, mqttClient, log, false)
-		}
-	})
-
-	mqttClient.SubscribeMultiple(map[string]byte{
-		"aimqtt/+/tank/+/group/+/device/+/+/setintensity": 1}, func(_ mqtt.Client, message mqtt.Message) {
-		tokens := strings.Split(message.Topic(), "/")
-		groupId, _ := strconv.Atoi(tokens[5])
-		colorId := tokens[8]
-		AquaIllumination.SetIntensity(groupId, colorId, string(message.Payload()), client, log, appConfig.DirectorHost)
-		var result, err = AquaIllumination.GetAll(client, appConfig.DirectorHost)
-		if err != nil {
-			log.Errorf(err, "Unable to update")
-		} else {
-			queue.UpdateHomeAssistant(*result, mqttClient, log, false)
-		}
-	})
+	go restoreSubscriptions(mqttClient, log, connected, refresh, commandHandler(client, log, appConfig.DirectorHost, refresh))
 
 	var result, err = AquaIllumination.GetAll(client, appConfig.DirectorHost)
 	if err != nil {
@@ -110,14 +77,14 @@ func main() {
 		queue.UpdateHomeAssistant(*result, mqttClient, log, true)
 	}
 
-	go RunUpdateConfig(client, mqttClient, log, appConfig, &queue)
+	go RunUpdateConfig(client, mqttClient, log, appConfig, &queue, refresh)
 	RunUpdate(client, mqttClient, log, appConfig, &queue)
 }
 
 const logRate = time.Second * 1
 const logAllRate = time.Minute * 1
 
-func RunUpdateConfig(client http.Client, mqttClient mqtt.Client, log logger.ILog, config appSettings.Config, queue *aimqtt.AiMqtt) {
+func RunUpdateConfig(client http.Client, mqttClient mqtt.Client, log logger.ILog, config appSettings.Config, queue *aimqtt.AiMqtt, refresh <-chan struct{}) {
 	c := make(chan os.Signal, 1) // we need to reserve to buffer size 1, so the notifier are not blocked
 	signal.Notify(c, os.Interrupt, syscall.SIGTERM)
 	for {
@@ -126,19 +93,24 @@ func RunUpdateConfig(client http.Client, mqttClient mqtt.Client, log logger.ILog
 			queue.PublishMQTT(mqttClient, log, "status", "offline", true)
 			log.Debug("Exit Application")
 			return
+		case <-refresh:
+			refreshConfig(client, mqttClient, log, config, queue)
 		case <-time.After(logAllRate):
-			log.Debug("Updating Config")
-			var result, err = AquaIllumination.GetAll(client, config.DirectorHost)
-			if err != nil {
-				log.Errorf(err, "Unable to update")
-			} else {
-				queue.UpdateMQTT(*result, mqttClient, log, true)
-				queue.UpdateHomeAssistant(*result, mqttClient, log, true)
-			}
+			refreshConfig(client, mqttClient, log, config, queue)
 		}
 	}
 }
 
+func refreshConfig(client http.Client, mqttClient mqtt.Client, log logger.ILog, config appSettings.Config, queue *aimqtt.AiMqtt) {
+	log.Debug("Updating Config")
+	result, err := AquaIllumination.GetAll(client, config.DirectorHost)
+	if err != nil {
+		log.Errorf(err, "Unable to update")
+	} else {
+		queue.UpdateMQTT(*result, mqttClient, log, true)
+		queue.UpdateHomeAssistant(*result, mqttClient, log, true)
+	}
+}
 func RunUpdate(client http.Client, mqttClient mqtt.Client, log logger.ILog, config appSettings.Config, queue *aimqtt.AiMqtt) {
 	c := make(chan os.Signal, 1) // we need to reserve to buffer size 1, so the notifier are not blocked
 	signal.Notify(c, os.Interrupt, syscall.SIGTERM)

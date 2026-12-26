@@ -14,6 +14,8 @@ The service polls the Director HTTP API, publishes device state to MQTT topics, 
   - light channel on/off
   - light channel brightness/intensity
 - Polls state every second and refreshes discovery/configuration every minute.
+- Restores all command subscriptions and refreshes state and discovery after MQTT reconnects. Failed subscriptions are retried and retained control commands are ignored.
+- Director HTTP requests have a 10-second timeout.
 
 ## Configuration
 

@@ -90,10 +90,13 @@ Command topics currently handled:
 - `aimqtt/+/tank/+/group/+/device/+/+/toggle`
 - `aimqtt/+/tank/+/group/+/device/+/+/setintensity`
 
-Topic token indexes are parsed directly in `main.go`; changes to topic shape require coordinated updates to subscriptions, parsing, state publishing, and Home Assistant discovery payloads.
+Topic token indexes are parsed in `commands.go`; changes to topic shape require coordinated updates to subscriptions, parsing, state publishing, and Home Assistant discovery payloads.
 
 ## Operational Notes
 
 - MQTT reconnect is enabled with short timeouts and a fixed client ID of `ai-mqtt`.
 - The bridge publishes `aimqtt/status=online` during normal updates and `offline` when the config refresh loop receives an interrupt.
-- There are no tests currently in the repository.
+- Command subscriptions are restored on every successful MQTT connection. Registration is serialized, acknowledged and retried on failure. Retained commands are ignored.
+- Director HTTP requests use a 10-second timeout. Command handlers serialize writes and request a state/discovery refresh.
+- MQTT publication caches are protected by a mutex and updated on acknowledgement.
+- Tests cover discovery, subscription restoration, command recovery and concurrent publication.

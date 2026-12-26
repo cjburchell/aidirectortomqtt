@@ -8,6 +8,7 @@ import (
 	"gitlab.com/cjburchell/aidirectortomqtt/AquaIllumination"
 	"image/color"
 	"strings"
+	"sync"
 )
 
 func sanitize(text string) string {
@@ -20,68 +21,61 @@ func sanitize(text string) string {
 }
 
 type AiMqtt struct {
-	data map[string]string
+	mutex   sync.Mutex
+	data    map[string]string
+	pending map[string]*string
 }
 
-func (profiMqtt *AiMqtt) PublishMQTTOld(mqttClient mqtt.Client, log logger.ILog, topic string) {
+func (bridge *AiMqtt) PublishMQTTOld(client mqtt.Client, log logger.ILog, topic string) {
 	fullTopic := fmt.Sprintf("aimqtt/%s", topic)
-	if profiMqtt.data == nil {
-		return
-	} else {
-		_, ok := profiMqtt.data[fullTopic]
-		if !ok {
-			return
-		}
+	bridge.mutex.Lock()
+	payload, ok := bridge.data[fullTopic]
+	bridge.mutex.Unlock()
+	if ok {
+		bridge.publish(client, log, fullTopic, payload, payload, true)
 	}
-
-	t := mqttClient.Publish(fullTopic, 1, false, profiMqtt.data[fullTopic])
-	// Handle the token in a go routine so this loop keeps sending messages regardless of delivery status
-	go func() {
-		_ = t.Wait() // Can also use '<-t.Done()' in releases > 1.2.0
-		if t.Error() != nil {
-			log.Warnf("ERROR PUBLISHING aimqtt/%s", fullTopic)
-		}
-	}()
 }
 
-func (profiMqtt *AiMqtt) PublishMQTT(mqttClient mqtt.Client, log logger.ILog, topic string, payload string, forceUpdate bool) {
-	fullTopic := fmt.Sprintf("aimqtt/%s", topic)
-	if profiMqtt.data == nil {
-		profiMqtt.data = make(map[string]string)
-	} else {
-		if profiMqtt.data[fullTopic] == payload && !forceUpdate {
-			return
-		}
-	}
-	profiMqtt.data[fullTopic] = payload
-
-	t := mqttClient.Publish(fullTopic, 1, false, payload)
-	// Handle the token in a go routine so this loop keeps sending messages regardless of delivery status
-	go func() {
-		<-t.Done()
-		if t.Error() != nil {
-			log.Warnf("ERROR PUBLISHING aimqtt/%s", fullTopic)
-		}
-	}()
+func (bridge *AiMqtt) PublishMQTT(client mqtt.Client, log logger.ILog, topic string, payload string, forceUpdate bool) {
+	bridge.publish(client, log, fmt.Sprintf("aimqtt/%s", topic), payload, payload, forceUpdate)
 }
 
-func (profiMqtt *AiMqtt) publishHA(mqttClient mqtt.Client, log logger.ILog, platform string, device string, topic string, payload []byte, forceUpdate bool) {
+func (bridge *AiMqtt) publishHA(client mqtt.Client, log logger.ILog, platform string, device string, topic string, payload []byte, forceUpdate bool) {
 	fullTopic := fmt.Sprintf("homeassistant/%s/%s/%s/config", platform, device, topic)
-	if profiMqtt.data == nil {
-		profiMqtt.data = make(map[string]string)
-	} else {
-		if profiMqtt.data[fullTopic] == string(payload) && !forceUpdate {
-			return
-		}
-	}
-	profiMqtt.data[fullTopic] = string(payload)
+	bridge.publish(client, log, fullTopic, string(payload), payload, forceUpdate)
+}
 
-	t := mqttClient.Publish(fullTopic, 1, false, payload)
-	// Handle the token in a go routine so this loop keeps sending messages regardless of delivery status
+func (bridge *AiMqtt) publish(client mqtt.Client, log logger.ILog, topic, payload string, wirePayload interface{}, forceUpdate bool) {
+	bridge.mutex.Lock()
+	if bridge.data == nil {
+		bridge.data = make(map[string]string)
+		bridge.pending = make(map[string]*string)
+	}
+	pending := bridge.pending[topic]
+	previous, acknowledged := bridge.data[topic]
+	if !forceUpdate && ((pending != nil && *pending == payload) ||
+		(pending == nil && acknowledged && previous == payload)) {
+		bridge.mutex.Unlock()
+		return
+	}
+	bridge.pending[topic] = &payload
+	token := client.Publish(topic, 1, false, wirePayload)
+	bridge.mutex.Unlock()
 	go func() {
-		_ = t.Wait() // Can also use '<-t.Done()' in releases > 1.2.0
-		if t.Error() != nil {
-			log.Warnf("ERROR PUBLISHING %s", fullTopic)
+		token.Wait()
+		err := token.Error()
+		bridge.mutex.Lock()
+		if bridge.pending[topic] == &payload {
+			delete(bridge.pending, topic)
+			if err == nil {
+				bridge.data[topic] = payload
+			} else {
+				delete(bridge.data, topic)
+			}
+		}
+		bridge.mutex.Unlock()
+		if err != nil {
+			log.Warnf("Unable to publish topic=%s: %v", topic, err)
 		}
 	}()
 }

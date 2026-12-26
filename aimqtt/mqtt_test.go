@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"gitlab.com/cjburchell/aidirectortomqtt/AquaIllumination"
@@ -114,4 +116,39 @@ func TestHydraLightDiscovery(t *testing.T) {
 			}
 		})
 	}
+}
+
+type concurrentPublisher struct {
+	mqtt.Client
+}
+
+func (concurrentPublisher) Publish(string, byte, bool, interface{}) mqtt.Token {
+	return successfulPublish{}
+}
+
+func TestConcurrentPublication(t *testing.T) {
+	var bridge AiMqtt
+	client := concurrentPublisher{}
+	var workers sync.WaitGroup
+	for index := 0; index < 20; index++ {
+		workers.Add(1)
+		go func(index int) {
+			defer workers.Done()
+			topic := fmt.Sprintf("test/%d", index)
+			bridge.PublishMQTT(client, nil, topic, "ON", true)
+			bridge.publishHA(client, nil, "sensor", "device", topic, []byte("config"), true)
+		}(index)
+	}
+	workers.Wait()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		bridge.mutex.Lock()
+		count := len(bridge.data)
+		bridge.mutex.Unlock()
+		if count == 40 {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("not all publications acknowledged")
 }

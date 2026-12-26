@@ -60,7 +60,7 @@ func SetManualMode(groupId int, toggle bool, client http.Client, log logger.ILog
 	return nil
 }
 
-func ToggleLight(groupId int, colorId string, toggle bool, client http.Client, log logger.ILog, host string) {
+func ToggleLight(groupId int, colorId string, toggle bool, client http.Client, log logger.ILog, host string) error {
 	var colors AiColors
 	colors.Colors = make([]AiColor, 1)
 	colors.Colors[0].Color = colorId
@@ -72,29 +72,35 @@ func ToggleLight(groupId int, colorId string, toggle bool, client http.Client, l
 
 	err := SetManualMode(groupId, true, client, log, host)
 	if err != nil {
-		return
+		return err
 	}
 
 	err = SetAIData(client, host, fmt.Sprintf("groups/%d/led/intensity/colors", groupId), colors)
 	if err != nil {
 		log.Error(err, "unable to set mode for group %d", groupId)
 	}
+	return err
 }
 
-func SetIntensity(groupId int, colorId string, payload string, client http.Client, log logger.ILog, host string) {
+func SetIntensity(groupId int, colorId string, payload string, client http.Client, log logger.ILog, host string) error {
+	intensity, err := strconv.Atoi(payload)
+	if err != nil || intensity < 0 || intensity > 100 {
+		return fmt.Errorf("invalid intensity")
+	}
 
-	err := SetManualMode(groupId, true, client, log, host)
+	err = SetManualMode(groupId, true, client, log, host)
 	if err != nil {
-		return
+		return err
 	}
 
 	var colors AiColors
 	colors.Colors = make([]AiColor, 1)
 	colors.Colors[0].Color = colorId
-	intensity, _ := strconv.Atoi(payload)
+
 	colors.Colors[0].Intensity = intensity
 	err = SetAIData(client, host, fmt.Sprintf("groups/%d/led/intensity/colors", groupId), colors)
 	if err != nil {
 		log.Error(err, "unable to set mode for group %d", groupId)
 	}
+	return err
 }
